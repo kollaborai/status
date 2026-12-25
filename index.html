@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kollab Status</title>
+<meta name="description" content="Whether the Kollab relay and kollabor.ai work right now, and their past outages.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="favicon.svg">
+<style>
+  :root { color-scheme: dark; --text: #fafafa; --quiet: #a3a3a3; --good: hsl(84 81% 44%); --bad: #f87171; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #0a0a0a; color: var(--text); font: 16px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: .625rem; padding: 1.25rem 1.5rem; font-weight: 700; }
+  header img { width: 28px; height: 28px; }
+  main { max-width: 40rem; margin: 0 auto; padding: 1rem 1.5rem 4rem; }
+  #gem { display: block; width: 150px; height: 150px; margin-left: -20px; }
+  h1 { font-size: clamp(2.25rem, 9vw, 3.5rem); line-height: 1.1; letter-spacing: -.04em; text-wrap: balance; }
+  h2 { font-size: 1.25rem; margin: 3.5rem 0 .75rem; }
+  p, dt span { color: var(--quiet); }
+  #when { margin-top: .75rem; }
+  dl { margin-top: 2.5rem; }
+  #tip { margin-top: 1rem; }
+  #past { margin-top: 0; }
+  dl div { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .75rem 0; }
+  dt { font-weight: 600; }
+  dt span { display: block; font-weight: 400; }
+  dd { white-space: nowrap; font-weight: 600; color: var(--quiet); }
+  .good { color: var(--good); }
+  .bad { color: var(--bad); }
+  footer { margin-top: 3.5rem; font-size: .875rem; }
+  a { color: var(--text); }
+</style>
+</head>
+<body>
+<header><img src="favicon.svg" alt="">Kollab Status</header>
+<main>
+  <img id="gem" src="works.png" alt="">
+  <h1 id="sum" role="status">Checking now</h1>
+  <p id="when">&nbsp;</p>
+  <dl>
+    <div><dt>Relay<span>Connects your phone to your computer</span></dt><dd id="relay">Checking</dd></div>
+    <div><dt>kollabor.ai<span>The website</span></dt><dd id="site">Checking</dd></div>
+  </dl>
+  <p id="tip"></p>
+  <h2>Past outages</h2>
+  <dl id="past"></dl>
+  <p id="since"></p>
+  <footer><p>Your browser checks both addresses by itself while this page is open. The list comes from a second check that GitHub runs a few times an hour, so a short outage can be missing. This page stays up when Kollab's servers do not.</p></footer>
+</main>
+<script>
+const NAMES = { relay: "Relay", site: "kollabor.ai" };
+const HISTORY = "https://raw.githubusercontent.com/kollaborai/status/main/history.json";
+const $ = (id) => document.getElementById(id);
+const time = (date, style) => new Intl.DateTimeFormat(undefined, style).format(new Date(date));
+
+const ask = {
+  relay: async () => (await (await fetch("https://kollabor.ai/relay/v1/phone/status", { cache: "no-store", signal: AbortSignal.timeout(10000) })).json()).ready === true,
+  // The website lets no other page read it, but a picture tells whether it answers.
+  site: () => new Promise((done) => {
+    const picture = new Image();
+    picture.onload = () => done(true);
+    picture.onerror = () => done(false);
+    setTimeout(done, 10000, false);
+    picture.src = `https://kollabor.ai/favicon.ico?${Date.now()}`;
+  }),
+};
+const works = (what) => ask[what]().catch(() => false);
+const pause = () => new Promise((done) => setTimeout(done, 2000));
+
+function show(state) {
+  const down = Object.keys(NAMES).filter((what) => !state[what]);
+  for (const what of Object.keys(NAMES)) {
+    $(what).textContent = state[what] ? "Works" : "Does not answer";
+    $(what).className = state[what] ? "good" : "bad";
+  }
+  $("gem").src = down.length ? "down.png" : "works.png";
+  $("sum").textContent = !down.length ? "Everything works" : down.length > 1 ? "Kollab's servers do not answer" : down[0] === "relay" ? "The relay does not answer" : "The website does not answer";
+  $("tip").textContent = !down.length ? "Your phone still can't connect? Make sure that Kollab is running on your computer and that the computer is awake and online."
+    : state.relay ? "Your phone still connects to your computer." : "Your phone connects again by itself when the relay is back.";
+  $("when").textContent = `Checked from your browser at ${time(Date.now(), { timeStyle: "medium" })}`;
+}
+
+let busy = false;
+async function check() {
+  if (busy || document.hidden) return;
+  if (!navigator.onLine) {
+    for (const what of Object.keys(NAMES)) { $(what).textContent = "Unknown"; $(what).className = ""; }
+    $("sum").textContent = "No internet on this device";
+    $("when").textContent = "The check starts again when you are back online.";
+    $("tip").textContent = "";
+    return;
+  }
+  busy = true;
+  const state = {};
+  // One missing answer is no outage: it asks twice.
+  await Promise.all(Object.keys(NAMES).map(async (what) => { state[what] = (await works(what)) || (await pause(), await works(what)); }));
+  busy = false;
+  if (navigator.onLine) show(state);
+}
+
+function lasted(from, to) {
+  const minutes = Math.round((new Date(to) - new Date(from)) / 60000);
+  const part = (n, name) => (n ? `${n} ${name}${n > 1 ? "s" : ""}` : "");
+  return minutes < 1 ? "Under a minute" : [part(Math.floor(minutes / 60), "hour"), part(minutes % 60, "minute")].filter(Boolean).join(" ");
+}
+
+async function past() {
+  const read = (address) => fetch(address, { cache: "no-cache" }).then((answer) => (answer.ok ? answer.json() : Promise.reject()));
+  try {
+    const { since, outages } = await read(HISTORY).catch(() => read("history.json"));
+    $("past").replaceChildren(...outages.map(({ what, from, to }) => {
+      const [row, name, began, length] = ["div", "dt", "span", "dd"].map((tag) => document.createElement(tag));
+      began.textContent = time(from, { dateStyle: "medium", timeStyle: "short" });
+      length.textContent = to ? lasted(from, to) : "Not over yet";
+      name.append(NAMES[what], began);
+      row.append(name, length);
+      return row;
+    }));
+    $("since").textContent = `${outages.length ? "The list starts on" : "None since"} ${time(since, { dateStyle: "long" })}.`;
+  } catch { $("since").textContent = "The list did not load. Reload the page to try again."; }
+}
+
+check(); past();
+setInterval(check, 30000);
+for (const event of ["online", "offline"]) addEventListener(event, check);
+document.addEventListener("visibilitychange", check);
+</script>
+</body>
+</html>

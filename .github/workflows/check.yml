@@ -1,0 +1,18 @@
+name: Check
+on:
+  schedule:
+    - cron: "*/10 * * * *" # GitHub starts it late when it is busy
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write # history.json
+concurrency: check
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -B test_check.py
+      - run: python3 -B check.py
